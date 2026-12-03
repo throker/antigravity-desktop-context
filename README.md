@@ -2,9 +2,9 @@
 
 A **Context Usage** side panel for the **Antigravity 2.0 desktop app**, based on the Antigravity CLI's `/context` command.
 
-> **Fork Notice (`throker/antigravity-desktop-context`)**: Forked from [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) with two stability fixes for macOS and long-lived sessions:
+> **Fork Notice (`throker/antigravity-desktop-context`)**: Forked from [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) specifically to improve **macOS compatibility** and fix runtime errors encountered during real-world usage. These changes **should work on Windows too** (using cross-platform Python standard library paths and `file:///` URIs), though this fork's modifications have only been tested directly on macOS:
 > - **macOS Python 3.9 compatibility:** Adds `from __future__ import annotations` so macOS `/usr/bin/python3` (Xcode Command Line Tools 3.9.x, which precedes Homebrew in Antigravity's GUI `PATH`) runs cleanly alongside Python 3.10+.
-> - **SQLite WAL idle/checkpoint resilience:** Falls back from `mode=ro` to `mode=ro&immutable=1` when an idle or restarted conversation database has no `-wal`/`-shm` files, and falls back to an isolated temporary copy if a non-empty `-wal` exists without `-shm`—preventing `sqlite3.OperationalError: unable to open database file`.
+> - **SQLite WAL idle/checkpoint error fixes:** Falls back from `mode=ro` to `mode=ro&immutable=1` when an idle or restarted conversation database has no `-wal`/`-shm` files, and falls back to an isolated temporary copy if a non-empty `-wal` exists without `-shm`—fixing `sqlite3.OperationalError: unable to open database file`.
 
 In contrast to other context monitors, which estimate usage from the conversation's transcript (roughly one token per four characters) and sort it into categories of their own, this panel reads the token breakdown that Antigravity records for every model call, the same data the CLI's `/context` uses. The accounting is ported from the CLI binary itself, so the categories, totals, checkpoints and files match `agy /context` on the same conversation, and the context window and model name come live from the app's model catalog.
 
@@ -15,6 +15,16 @@ In contrast to other context monitors, which estimate usage from the conversatio
 ## Installation
 
 Requires the Antigravity 2.0 desktop app and Python 3 on your `PATH` (`python`, `py` or `python3`; tested on Python 3.9+ and 3.15).
+
+### Recommended: Have Antigravity Install, Test & Verify It For You
+
+Rather than installing manually, **it is recommended that you ask your Antigravity client to install, test, and verify the plugin for you**—for example:
+
+> *"Install the `https://github.com/throker/antigravity-desktop-context` plugin into `~/.gemini/config/plugins/desktop-context`, audit it, run its unit tests to verify Python compatibility on my machine, and confirm Antigravity discovers it."*
+
+> **Important (macOS):** At least on macOS, **fully quitting (`Cmd+Q`) and restarting Antigravity is required** after installation before the **Context Usage** side panel will boot and work properly (toggling the plugin off/on alone is not enough on first install).
+
+### Manual Installation
 
 1. Clone this repository into your Antigravity plugins folder:
 
@@ -28,10 +38,10 @@ Requires the Antigravity 2.0 desktop app and Python 3 on your `PATH` (`python`, 
    git clone https://github.com/throker/antigravity-desktop-context.git "$HOME\.gemini\config\plugins\desktop-context"
    ```
 
-2. Restart Antigravity, open **Customizations → Installed**, and turn **Context Usage** on.
-3. Open a conversation and open **Context Usage** in the right-side panel.
+2. **Fully quit and restart Antigravity**, then open **Customizations → Installed** and verify **Context Usage** is enabled.
+3. Open a conversation and select **Context Usage** in the right-side panel.
 
-To update, run `git pull` inside that folder, then turn the plugin off and on again.
+To update, run `git pull` inside that folder, then toggle the plugin off and on (or restart Antigravity).
 
 ## What it shows
 
