@@ -18,6 +18,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'context_report.py');
 const GEMINI_DIR = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
 const CONVERSATIONS = join(GEMINI_DIR, 'antigravity', 'conversations');
+const SUMMARIES_DB = join(GEMINI_DIR, 'antigravity', 'conversation_summaries.db');
 const DATA_DIR = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || join(HERE, '.data');
 const CATALOG_PATH = join(DATA_DIR, 'model-catalog.json');
 const CATALOG_TTL_MS = 10 * 60 * 1000;
@@ -139,6 +140,13 @@ function fileStamp(path) {
   }
 }
 
+function childDbStamps(ids = []) {
+  return ids.map((id) => {
+    const childDb = join(CONVERSATIONS, `${id}.db`);
+    return `${id}:${fileStamp(childDb)}:${fileStamp(`${childDb}-wal`)}`;
+  }).join(',');
+}
+
 async function report(conversationId, workspaceUri) {
   if (!UUID.test(conversationId || '')) {
     return { error: 'no-conversation' };
@@ -149,17 +157,38 @@ async function report(conversationId, workspaceUri) {
   }
   await refreshCatalog();
   const workspace = workspacePath(workspaceUri);
-  const key = [fileStamp(db), fileStamp(`${db}-wal`), workspace, fileStamp(CATALOG_PATH)].join('|');
   const cached = cache.get(conversationId);
+  const knownChildIds = cached?.childIds || [];
+  const key = [
+    fileStamp(db),
+    fileStamp(`${db}-wal`),
+    fileStamp(SUMMARIES_DB),
+    fileStamp(`${SUMMARIES_DB}-wal`),
+    childDbStamps(knownChildIds),
+    workspace,
+    fileStamp(CATALOG_PATH),
+  ].join('|');
   if (cached && cached.key === key) return cached.report;
 
   const { cmd, pre } = await findPython();
   const args = [...pre, SCRIPT, '--db', db, '--json'];
+  if (existsSync(SUMMARIES_DB)) args.push('--summaries-db', SUMMARIES_DB);
   if (existsSync(CATALOG_PATH)) args.push('--model-catalog', CATALOG_PATH);
   if (workspace) args.push('--workspace', workspace);
   const out = await run(cmd, args);
-  const result = { ...JSON.parse(out), updatedAt: new Date().toISOString() };
-  cache.set(conversationId, { key, report: result });
+  const parsed = JSON.parse(out);
+  const childIds = (parsed.efficiency?.subagents?.items || []).map((s) => s.conversation_id).filter(Boolean);
+  const result = { ...parsed, updatedAt: new Date().toISOString() };
+  const updatedKey = [
+    fileStamp(db),
+    fileStamp(`${db}-wal`),
+    fileStamp(SUMMARIES_DB),
+    fileStamp(`${SUMMARIES_DB}-wal`),
+    childDbStamps(childIds),
+    workspace,
+    fileStamp(CATALOG_PATH),
+  ].join('|');
+  cache.set(conversationId, { key: updatedKey, childIds, report: result });
   return result;
 }
 

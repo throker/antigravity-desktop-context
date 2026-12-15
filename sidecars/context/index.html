@@ -47,15 +47,63 @@
   .model { font-size: 12px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
   .live { width: 6px; height: 6px; border-radius: 50%; background: var(--empty); flex: none; }
   .live.on { background: #81c995; }
-  .usage { margin: 2px 0 12px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .usage { margin: 2px 0 8px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
   .usage .big { font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
   .usage .of { color: var(--dim); }
   .usage .pct { margin-left: auto; font-size: 13px; font-weight: 600; }
+  .budget { font-size: 11.5px; color: var(--dim); margin: 0 0 10px; display: flex; justify-content: space-between; gap: 8px; }
+  .budget.warn { color: #f9ab00; }
   button {
     font: inherit; font-size: 12px; color: var(--dim); cursor: pointer; white-space: nowrap;
     background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px;
   }
   button:hover { color: var(--fg); border-color: var(--dim); }
+
+  /* efficiency */
+  .kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .kpi { border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+  .kpi-label { font-size: 11px; color: var(--dim); }
+  .kpi-val { font-size: 16px; font-weight: 600; margin: 1px 0; }
+  .kpi-sub { font-size: 11px; color: var(--dim); }
+  .kpi-val.good { color: #81c995; }
+  .kpi-val.warn { color: #f9ab00; }
+  .eff-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2.5px 0; font-size: 12.5px; }
+  .eff-row.total { border-top: 1px dashed var(--line); margin-top: 3px; padding-top: 5px; font-weight: 600; }
+  .eff-meta { color: var(--dim); font-size: 12px; text-align: right; }
+
+  /* collapsible subagent list */
+  details.sub-details { margin-top: 8px; }
+  details.sub-details > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--dim);
+    padding: 3px 0;
+    user-select: none;
+  }
+  details.sub-details > summary:hover { color: var(--fg); }
+  details.sub-details > summary::before {
+    content: "";
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 4px 0 4px 6px;
+    border-color: transparent transparent transparent currentColor;
+    transition: transform 0.15s ease;
+    flex: none;
+  }
+  details.sub-details[open] > summary::before { transform: rotate(90deg); }
+  @media (prefers-reduced-motion: reduce) {
+    details.sub-details > summary::before { transition: none; }
+  }
+  .sub-list { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+  .sub-item { border-left: 2px solid var(--line); padding-left: 8px; font-size: 12px; }
+  .sub-head { display: flex; justify-content: space-between; gap: 8px; }
+  .sub-name { font-weight: 600; }
+  .sub-sub { color: var(--dim); font-size: 11.5px; }
 
   /* grid: each dot is 1% of the context window */
   .grid { display: grid; grid-template-columns: repeat(20, 1fr); gap: 4px; max-width: 320px; margin-bottom: 4px; }
@@ -103,6 +151,7 @@
   let workspace = '';
   let report = null;
   let lastJson = '';
+  let subagentsOpen = false;
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -179,6 +228,95 @@
     return `<section><h2>${title} <span class="hint">${hint}</span></h2><ul class="files">${rows}</ul></section>`;
   }
 
+  function budgetLine(r) {
+    const budget = r.request_budget_tokens || 0;
+    const eff = r.efficiency;
+    if (!budget || !r.limit_tokens || budget >= r.limit_tokens || !eff || eff.budget_pct == null) return '';
+    const near = eff.budget_pct >= 80;
+    const cls = near ? 'budget warn' : 'budget';
+    const note = near ? 'Near history trim limit' : 'History trim threshold';
+    return `<div class="${cls}"><span>${note}</span><span class="num">${fmtTok(r.used_tokens)} / ${fmtTok(budget)} (${eff.budget_pct.toFixed(1)}%)</span></div>`;
+  }
+
+  function cacheStatus(pct) {
+    if (pct == null) return { cls: '', label: 'Awaiting call data' };
+    if (pct >= 75) return { cls: 'good', label: 'High reuse · fast' };
+    if (pct >= 40) return { cls: '', label: 'Moderate reuse' };
+    return { cls: 'warn', label: 'Low reuse · cold/churn' };
+  }
+
+  function formatCallsSummary(c) {
+    const parts = [`${c.calls} call${c.calls === 1 ? '' : 's'}`];
+    parts.push(`${fmtTok(c.uncached_input)} fresh`);
+    parts.push(`${fmtTok(c.cache_read)} cached`);
+    parts.push(`${fmtTok(c.output)} out`);
+    return parts.join(' · ');
+  }
+
+  function efficiency(r) {
+    const eff = r.efficiency;
+    if (!eff) return '';
+    const { parent, subagents, combined } = eff;
+    if (combined.calls === 0 && subagents.count === 0 && eff.startup_overhead === 0) return '';
+
+    const cs = cacheStatus(combined.cache_hit_pct);
+    const cacheVal = combined.cache_hit_pct != null ? `${combined.cache_hit_pct.toFixed(1)}%` : '—';
+    const cacheSub = combined.total_input > 0
+      ? `${fmtTok(combined.cache_read)} / ${fmtTok(combined.total_input)} in · ${cs.label}`
+      : cs.label;
+
+    const taxVal = eff.startup_overhead > 0 ? `${fmtTok(eff.startup_overhead)}/turn` : '—';
+    const taxSub = eff.startup_overhead > 0
+      ? `${eff.startup_overhead_pct.toFixed(1)}% · Rules, tools & MCP`
+      : 'No fixed overhead recorded';
+
+    let rows = '';
+    if (combined.calls > 0) {
+      rows += `<div class="eff-row"><span>Main chat</span><span class="eff-meta num">${esc(formatCallsSummary(parent))}</span></div>`;
+      if (subagents.count > 0) {
+        rows += `<div class="eff-row"><span>Subagents (${subagents.count})</span><span class="eff-meta num">${esc(formatCallsSummary(subagents))}</span></div>`;
+        rows += `<div class="eff-row total"><span>Total work</span><span class="eff-meta num">${esc(formatCallsSummary(combined))}</span></div>`;
+      }
+    }
+
+    let subList = '';
+    if (subagents.count > 0) {
+      const items = subagents.items.map((s) => {
+        const meta = [];
+        if (s.model) meta.push(s.model);
+        if (s.context_tokens > 0) meta.push(`${fmtTok(s.context_tokens)} ctx`);
+        const stats = s.calls > 0 ? formatCallsSummary(s) : 'No API calls recorded';
+        return `<div class="sub-item">
+          <div class="sub-head"><span class="sub-name">${esc(s.agent_name)}</span><span class="sub-sub num">${esc(meta.join(' · '))}</span></div>
+          <div class="sub-sub num">${esc(stats)}</div>
+        </div>`;
+      }).join('');
+      subList = `<details class="sub-details" id="sub-details"${subagentsOpen ? ' open' : ''}>
+        <summary>Subagent runs (${subagents.count})</summary>
+        <p class="note" style="margin:4px 0 6px">Subagents run in isolated context windows so their tool reads don't bloat this chat.</p>
+        <div class="sub-list">${items}</div>
+      </details>`;
+    }
+
+    return `<section>
+      <h2>Session efficiency <span class="hint">Under the hood</span></h2>
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-label">Cache reuse</div>
+          <div class="kpi-val num ${cs.cls}">${cacheVal}</div>
+          <div class="kpi-sub num">${esc(cacheSub)}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Startup tax</div>
+          <div class="kpi-val num">${taxVal}</div>
+          <div class="kpi-sub num">${esc(taxSub)}</div>
+        </div>
+      </div>
+      ${rows}
+      ${subList}
+    </section>`;
+  }
+
   function render(r) {
     const limit = r.limit_tokens;
     main.innerHTML = `
@@ -191,8 +329,10 @@
         <span class="of">/ ${limit ? fmtTok(limit) : 'Unknown'} tokens</span>
         ${limit ? `<span class="pct num">${r.used_pct.toFixed(1)}%</span>` : ''}
       </div>
+      ${budgetLine(r)}
       ${grid(r)}
       ${categories(r)}
+      ${efficiency(r)}
       ${checkpoints(r)}
       ${files('Knowledge files', '/rules', r.knowledge_files)}
       ${files('Artifact files', '/artifact', r.artifact_files)}
@@ -200,6 +340,10 @@
       ${files('System files', 'auto-loaded', r.system_files)}
       <footer><span>Related: /artifact · /skill · /rewind</span><span>Updated ${esc(new Date(r.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span></footer>`;
     document.getElementById('copy').addEventListener('click', copy);
+    const subDetails = document.getElementById('sub-details');
+    if (subDetails) {
+      subDetails.addEventListener('toggle', () => { subagentsOpen = subDetails.open; });
+    }
   }
 
   function showMessage(text) {

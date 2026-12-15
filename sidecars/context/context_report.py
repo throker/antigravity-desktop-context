@@ -643,7 +643,46 @@ def render_file_section(title: str, subtitle: str, items: list[tuple[str, int]])
     return "".join(out)
 
 
-def render(st: dict, model: str, system_files: list[tuple[str, int]], term_width: int, color: bool) -> str:
+def render_efficiency(eff: dict | None, limit: int, budget: int) -> str:
+    if not eff:
+        return ""
+    parent = eff["parent"]
+    sub = eff["subagents"]
+    comb = eff["combined"]
+    if comb["calls"] == 0 and sub["count"] == 0:
+        return ""
+    out = ["\nSession efficiency\n"]
+    if eff["startup_overhead"] > 0:
+        pct_s = f" ({eff['startup_overhead_pct']:.1f}%)" if limit else ""
+        out.append(f" └ Startup tax: {fmt_tok(eff['startup_overhead'])} tokens/turn{pct_s}\n")
+    if budget > 0 and limit and budget < limit and eff["budget_pct"] is not None:
+        out.append(f" └ Trimming budget: {eff['budget_pct']:.1f}% of {fmt_tok(budget)}\n")
+    if comb["cache_hit_pct"] is not None:
+        out.append(
+            f" └ Cache hit: {comb['cache_hit_pct']:.1f}% "
+            f"({fmt_tok(comb['cache_read'])} / {fmt_tok(comb['total_input'])} input)\n"
+        )
+    out.append(
+        f" └ Main chat: {parent['calls']} call(s) · {fmt_tok(parent['uncached_input'])} fresh · "
+        f"{fmt_tok(parent['cache_read'])} cached · {fmt_tok(parent['output'])} out\n"
+    )
+    if sub["count"]:
+        out.append(
+            f" └ Subagents ({sub['count']}): {sub['calls']} call(s) · {fmt_tok(sub['uncached_input'])} fresh · "
+            f"{fmt_tok(sub['cache_read'])} cached · {fmt_tok(sub['output'])} out\n"
+        )
+    return "".join(out)
+
+
+def render(
+    st: dict,
+    model: str,
+    system_files: list[tuple[str, int]],
+    term_width: int,
+    color: bool,
+    efficiency: dict | None = None,
+    budget: int = 0,
+) -> str:
     stats = render_stats(st, model)
     grid_width = max(20, (2 * term_width) // 5)
     if term_width >= 70 and term_width - grid_width - 6 >= 40:
@@ -664,6 +703,7 @@ def render(st: dict, model: str, system_files: list[tuple[str, int]], term_width
     ck = render_checkpoints(st)
     if ck:
         parts += ["\n", ck]
+    parts.append(render_efficiency(efficiency, st["limit"], budget))
     parts.append(render_file_section("Knowledge files", "/rules", st["knowledge_files"]))
     parts.append(render_file_section("Artifact files", "/artifact", st["artifact_files"]))
     parts.append(render_file_section("Skill files", "/skill", st["skill_files"]))
@@ -675,25 +715,22 @@ def render(st: dict, model: str, system_files: list[tuple[str, int]], term_width
 # --- main --------------------------------------------------------------------
 
 
-def _query_db(uri: str) -> tuple[list[Step], Msg | None]:
-    conn = sqlite3.connect(uri, uri=True, timeout=5.0)
-    try:
-        rows = conn.execute("SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx").fetchall()
-        steps = [Step(pos, r[4] or b"", r[1], r[2], r[3]) for pos, r in enumerate(rows)]
-        row = conn.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1").fetchone()
-    finally:
-        conn.close()
-    return steps, (Msg(row[0]) if row else None)
-
-
-def load(db_path: Path) -> tuple[list[Step], Msg | None]:
+def _with_ro_db(db_path: Path, query_fn):
     resolved = db_path.resolve()
+
+    def run(uri: str):
+        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        try:
+            return query_fn(conn)
+        finally:
+            conn.close()
+
     try:
-        return _query_db(f"{resolved.as_uri()}?mode=ro")
+        return run(f"{resolved.as_uri()}?mode=ro")
     except sqlite3.OperationalError:
         wal = Path(f"{resolved}-wal")
         if not wal.exists() or wal.stat().st_size == 0:
-            return _query_db(f"{resolved.as_uri()}?mode=ro&immutable=1")
+            return run(f"{resolved.as_uri()}?mode=ro&immutable=1")
         # Active WAL without readable -shm (e.g. idle/checkpoint race or sandbox):
         # copy db + wal to an isolated temp dir so SQLite replays the WAL safely.
         with tempfile.TemporaryDirectory() as tmp:
@@ -701,7 +738,194 @@ def load(db_path: Path) -> tuple[list[Step], Msg | None]:
             shutil.copy2(resolved, tmp_db)
             if wal.exists():
                 shutil.copy2(wal, Path(f"{tmp_db}-wal"))
-            return _query_db(tmp_db.as_uri())
+            return run(tmp_db.as_uri())
+
+
+def _query_db(conn: sqlite3.Connection) -> tuple[list[Step], list[Msg]]:
+    rows = conn.execute("SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx").fetchall()
+    steps = [Step(pos, r[4] or b"", r[1], r[2], r[3]) for pos, r in enumerate(rows)]
+    gen_rows = conn.execute("SELECT data FROM gen_metadata ORDER BY idx").fetchall()
+    gens = [Msg(r[0]) for r in gen_rows if r[0]]
+    return steps, gens
+
+
+def load_with_generations(db_path: Path) -> tuple[list[Step], list[Msg]]:
+    return _with_ro_db(db_path, _query_db)
+
+
+def load(db_path: Path) -> tuple[list[Step], Msg | None]:
+    steps, gens = load_with_generations(db_path)
+    return steps, (gens[-1] if gens else None)
+
+
+def summarize_generations(gens: list[Msg]) -> dict:
+    calls = uncached_in = cached_in = out_tok = thinking_tok = resp_tok = 0
+    for g in gens:
+        chat = g.msg(1)
+        usage = chat.msg(4) if chat is not None else None
+        if usage is None:
+            continue
+        u_in, c_in = usage.int(2), usage.int(5)
+        out, think, resp = usage.int(3), usage.int(9), usage.int(10)
+        if not (u_in or c_in or out or think or resp):
+            continue
+        calls += 1
+        uncached_in += u_in
+        cached_in += c_in
+        out_tok += out
+        thinking_tok += think
+        resp_tok += resp if resp else max(0, out - think)
+    total_in = uncached_in + cached_in
+    hit_pct = round(cached_in / total_in * 100.0, 1) if total_in > 0 else None
+    return {
+        "calls": calls,
+        "uncached_input": uncached_in,
+        "cache_read": cached_in,
+        "total_input": total_in,
+        "output": out_tok,
+        "thinking": thinking_tok,
+        "response": resp_tok,
+        "cache_hit_pct": hit_pct,
+    }
+
+
+def _query_subagent_links(conn: sqlite3.Connection, root_id: str) -> list[tuple[str, str, str, int]]:
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    has_summaries = "conversation_summaries" in tables
+    has_parents = "conversation_parents" in tables
+    if not has_summaries and not has_parents:
+        return []
+
+    children: list[tuple[str, str, str, int]] = []
+    seen = {root_id}
+    queue: list[tuple[str, int]] = [(root_id, 0)]
+    while queue:
+        parent_id, depth = queue.pop(0)
+        discovered: dict[str, tuple[str, str, int]] = {}
+        if has_summaries:
+            rows = conn.execute(
+                "SELECT conversation_id, agent_name, title, nesting_depth "
+                "FROM conversation_summaries WHERE parent_conversation_id = ? "
+                "ORDER BY last_modified_time ASC",
+                (parent_id,),
+            ).fetchall()
+            for cid, agent_name, title, n_depth in rows:
+                if cid and cid not in seen:
+                    discovered[cid] = (agent_name or "", title or "", n_depth or (depth + 1))
+        if has_parents:
+            rows = conn.execute(
+                "SELECT conversation_id FROM conversation_parents WHERE parent_id = ?",
+                (parent_id,),
+            ).fetchall()
+            for (cid,) in rows:
+                if cid and cid not in seen and cid not in discovered:
+                    agent_name, title, n_depth = "", "", depth + 1
+                    if has_summaries:
+                        meta = conn.execute(
+                            "SELECT agent_name, title, nesting_depth FROM conversation_summaries WHERE conversation_id = ?",
+                            (cid,),
+                        ).fetchone()
+                        if meta:
+                            agent_name, title, n_depth = meta[0] or "", meta[1] or "", meta[2] or (depth + 1)
+                    discovered[cid] = (agent_name, title, n_depth)
+        for cid, (agent_name, title, n_depth) in discovered.items():
+            seen.add(cid)
+            children.append((cid, agent_name, title, n_depth))
+            queue.append((cid, n_depth))
+    return children
+
+
+def find_subagents(conv_id: str, conv_dir: Path, summaries_db: Path | None, catalog: dict) -> list[dict]:
+    if summaries_db is None and conv_dir.name == "conversations":
+        candidate = conv_dir.parent / "conversation_summaries.db"
+        if candidate.is_file():
+            summaries_db = candidate
+    if summaries_db is None or not summaries_db.is_file():
+        return []
+    try:
+        links = _with_ro_db(summaries_db, lambda conn: _query_subagent_links(conn, conv_id))
+    except sqlite3.Error:
+        return []
+
+    items = []
+    for child_id, agent_name, title, depth in links:
+        child_db = conv_dir / f"{child_id}.db"
+        if not child_db.is_file():
+            continue
+        try:
+            c_steps, c_gens = load_with_generations(child_db)
+        except sqlite3.Error:
+            continue
+        c_last = c_gens[-1] if c_gens else None
+        c_slug = model_id(c_last)
+        c_cat = catalog.get(c_slug) or {}
+        c_limit = int(c_cat.get("maxTokens") or 0) or context_limit(c_last)
+        c_model = c_cat.get("displayName") or model_name(c_last)
+        c_st = collect_stats(c_steps, c_last, c_limit)
+        c_usage = summarize_generations(c_gens)
+        items.append({
+            "conversation_id": child_id,
+            "agent_name": agent_name or "subagent",
+            "title": title,
+            "depth": depth,
+            "model": c_model,
+            "context_tokens": c_st["total"],
+            "limit_tokens": c_limit,
+            **c_usage,
+        })
+    return items
+
+
+def build_efficiency(st: dict, parent_gens: list[Msg], subagents: list[dict], limit: int, budget: int) -> dict:
+    startup_keys = (
+        "system_prompt", "system_tools", "system_overhead", "rules", "skills",
+        "subagents", "legacy_workflows", "workflows", "plugins", "mcp_tools",
+    )
+    startup = sum(st[k] for k in startup_keys)
+    parent = summarize_generations(parent_gens)
+
+    sub_calls = sum(s["calls"] for s in subagents)
+    sub_uncached = sum(s["uncached_input"] for s in subagents)
+    sub_cached = sum(s["cache_read"] for s in subagents)
+    sub_total_in = sub_uncached + sub_cached
+    sub_output = sum(s["output"] for s in subagents)
+    sub_thinking = sum(s["thinking"] for s in subagents)
+    sub_resp = sum(s["response"] for s in subagents)
+    sub_hit = round(sub_cached / sub_total_in * 100.0, 1) if sub_total_in > 0 else None
+
+    comb_uncached = parent["uncached_input"] + sub_uncached
+    comb_cached = parent["cache_read"] + sub_cached
+    comb_total_in = comb_uncached + comb_cached
+    comb_hit = round(comb_cached / comb_total_in * 100.0, 1) if comb_total_in > 0 else None
+
+    return {
+        "startup_overhead": startup,
+        "startup_overhead_pct": round(pct(startup, limit), 1),
+        "budget_pct": round(pct(st["total"], budget), 1) if budget > 0 else None,
+        "parent": parent,
+        "subagents": {
+            "count": len(subagents),
+            "calls": sub_calls,
+            "uncached_input": sub_uncached,
+            "cache_read": sub_cached,
+            "total_input": sub_total_in,
+            "output": sub_output,
+            "thinking": sub_thinking,
+            "response": sub_resp,
+            "cache_hit_pct": sub_hit,
+            "items": subagents,
+        },
+        "combined": {
+            "calls": parent["calls"] + sub_calls,
+            "uncached_input": comb_uncached,
+            "cache_read": comb_cached,
+            "total_input": comb_total_in,
+            "output": parent["output"] + sub_output,
+            "thinking": parent["thinking"] + sub_thinking,
+            "response": parent["response"] + sub_resp,
+            "cache_hit_pct": comb_hit,
+        },
+    }
 
 
 # Native context windows from the model catalog, which the CLI fetches from the server
@@ -783,6 +1007,7 @@ def main():
     parser.add_argument("--json", action="store_true", help="Output JSON data")
     parser.add_argument("--model-catalog", help='JSON file of {"<model id>": {"maxTokens": n, "displayName": "..."}} '
                         "from the app's live model catalog; overrides the built-in limits and labels")
+    parser.add_argument("--summaries-db", help="Path to conversation_summaries.db for subagent aggregation")
     args = parser.parse_args()
 
     if args.db:
@@ -800,15 +1025,22 @@ def main():
     if not db_path.is_file():
         raise SystemExit(f"Conversation database not found: {db_path}")
 
-    steps, gen = load(db_path)
-    catalog_entry = {}
+    steps, gens = load_with_generations(db_path)
+    gen = gens[-1] if gens else None
+    catalog = {}
     if args.model_catalog:
         with open(args.model_catalog, encoding="utf-8") as fh:
-            catalog_entry = json.load(fh).get(model_id(gen)) or {}
+            catalog = json.load(fh)
+    catalog_entry = catalog.get(model_id(gen)) or {}
     limit = args.limit if args.limit > 0 else int(catalog_entry.get("maxTokens") or 0) or context_limit(gen)
+    budget = request_budget(gen)
     st = collect_stats(steps, gen, limit)
     model = catalog_entry.get("displayName") or model_name(gen)
     system_files = detect_system_files(os.path.expanduser("~"), args.workspace, args.app_dir)
+    summaries_db = Path(args.summaries_db).expanduser() if args.summaries_db else None
+    subagents = find_subagents(conv_id, db_path.parent, summaries_db, catalog)
+    efficiency = build_efficiency(st, gens, subagents, limit, budget)
+    text = render(st, model, system_files, args.width, False, efficiency, budget)
 
     if args.json:
         print(json.dumps({
@@ -817,9 +1049,9 @@ def main():
             "heading": stats_heading(st),
             "grid_segments": grid_segments(st),
             "checkpoint_view": checkpoint_view(st),
-            "text": render(st, model, system_files, args.width, False),
+            "text": text,
             "model_id": model_id(gen),
-            "request_budget_tokens": request_budget(gen),
+            "request_budget_tokens": budget,
             "used_tokens": st["total"],
             "limit_tokens": limit,
             "used_pct": round(min(100.0, pct(st["total"], limit)), 1),
@@ -832,6 +1064,7 @@ def main():
                 for icon, name, key, always in CATEGORIES
                 if always or st[key]
             ],
+            "efficiency": efficiency,
             "active_checkpoint": st["active_checkpoint"],
             "checkpoints": st["checkpoints"],
             "knowledge_files": [{"path": p, "tokens": t} for p, t in st["knowledge_files"]],
@@ -841,7 +1074,7 @@ def main():
         }, indent=2))
         return
 
-    print(render(st, model, system_files, args.width, args.color))
+    print(render(st, model, system_files, args.width, args.color, efficiency, budget))
 
 
 if __name__ == "__main__":

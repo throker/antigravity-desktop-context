@@ -96,8 +96,14 @@ def planner(text: str) -> bytes:
     return f(1, text)
 
 
-def usage(input_tokens: int = 0, output: int = 0, cache_read: int = 0) -> bytes:
-    return m(f(2, input_tokens), f(3, output), f(5, cache_read))
+def usage(input_tokens: int = 0, output: int = 0, cache_read: int = 0, thinking: int = 0, response: int = 0) -> bytes:
+    return m(
+        f(2, input_tokens),
+        f(3, output),
+        f(5, cache_read),
+        f(9, thinking) if thinking else b"",
+        f(10, response) if response else b"",
+    )
 
 
 def tool_call(args: str) -> bytes:
@@ -367,6 +373,117 @@ class ReportTest(unittest.TestCase):
         if shm.exists():
             shm.unlink()
         self.assertEqual(self.report()["by_name"]["User messages"], 99)
+
+    def test_efficiency_and_subagent_aggregation(self):
+        # Parent DB inside a conversations/ folder alongside conversation_summaries.db
+        conv_dir = self.home / "conversations"
+        conv_dir.mkdir()
+        parent_id = "11111111-1111-1111-1111-111111111111"
+        child_id = "22222222-2222-2222-2222-222222222222"
+        grandchild_id = "33333333-3333-3333-3333-333333333333"
+        missing_id = "44444444-4444-4444-4444-444444444444"
+
+        self.db.close()
+        self.db_path = conv_dir / f"{parent_id}.db"
+        self.db = ConversationDB(self.db_path)
+        self.basic_steps()
+        self.db.generation(
+            [group(1, 1000, ("skills", 200)), group(4, 300), group(7, 500, ("0: USER_INPUT", 500))],
+            max_context=256_000,
+            usage=usage(2000, 100, 0, thinking=40, response=60),
+            model="gemini-4-argon-medium",
+            display_name="",
+        )
+        self.db.generation(
+            [group(1, 1000, ("skills", 200)), group(4, 300), group(7, 800, ("0: USER_INPUT", 800))],
+            max_context=256_000,
+            usage=usage(500, 200, 2500, thinking=50, response=150),
+            model="gemini-4-argon-medium",
+            display_name="",
+        )
+
+        # Child subagent DB (linked via conversation_summaries.parent_conversation_id)
+        child_db = ConversationDB(conv_dir / f"{child_id}.db")
+        child_db.step(USER_INPUT, payload_field=P_USER, payload=user_input("do research"))
+        child_db.generation(
+            [group(1, 400), group(7, 600, ("0: USER_INPUT", 600))],
+            usage=usage(1000, 300, 3000, thinking=100, response=200),
+            model="gemini-3.8-flash-low",
+            display_name="",
+        )
+        child_db.close()
+
+        # Grandchild subagent DB (linked via conversation_parents)
+        gc_db = ConversationDB(conv_dir / f"{grandchild_id}.db")
+        gc_db.step(USER_INPUT, payload_field=P_USER, payload=user_input("nested task"))
+        gc_db.generation(
+            [group(1, 200), group(7, 300, ("0: USER_INPUT", 300))],
+            usage=usage(500, 50, 500),
+            model="gemini-3.8-flash-low",
+            display_name="",
+        )
+        gc_db.close()
+
+        summaries_path = self.home / "conversation_summaries.db"
+        sconn = sqlite3.connect(summaries_path)
+        sconn.execute(
+            "CREATE TABLE conversation_summaries ("
+            "conversation_id text PRIMARY KEY, title text, agent_name text, "
+            "parent_conversation_id text, nesting_depth integer, last_modified_time text)"
+        )
+        sconn.execute("CREATE TABLE conversation_parents (conversation_id text PRIMARY KEY, parent_id text)")
+        sconn.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            (child_id, "Research", "research", parent_id, 1, "2026-12-15T00:00:00Z"),
+        )
+        sconn.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            (missing_id, "Missing", "browser", parent_id, 1, "2026-12-15T00:01:00Z"),
+        )
+        sconn.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+            (grandchild_id, "Nested", "self", "", 2, "2026-12-15T00:02:00Z"),
+        )
+        sconn.execute("INSERT INTO conversation_parents VALUES (?, ?)", (grandchild_id, child_id))
+        sconn.commit()
+        sconn.close()
+
+        r = self.report()
+        # Parent context fullness must stay isolated from subagent context sizes
+        self.assertEqual(r["used_tokens"], 2100)  # 800 system_prompt + 200 skills + 300 mcp + 800 user
+
+        eff = r["efficiency"]
+        self.assertEqual(eff["startup_overhead"], 1300)  # 800 + 200 + 300
+        self.assertEqual(eff["parent"]["calls"], 2)
+        self.assertEqual(eff["parent"]["uncached_input"], 2500)
+        self.assertEqual(eff["parent"]["cache_read"], 2500)
+        self.assertEqual(eff["parent"]["output"], 300)
+        self.assertEqual(eff["parent"]["thinking"], 90)
+        self.assertEqual(eff["parent"]["response"], 210)
+        self.assertEqual(eff["parent"]["cache_hit_pct"], 50.0)
+
+        sub = eff["subagents"]
+        self.assertEqual(sub["count"], 2)  # missing_id skipped cleanly
+        self.assertEqual(sub["calls"], 2)
+        self.assertEqual(sub["uncached_input"], 1500)
+        self.assertEqual(sub["cache_read"], 3500)
+        self.assertEqual(sub["output"], 350)
+        self.assertEqual([i["agent_name"] for i in sub["items"]], ["research", "self"])
+        self.assertEqual(sub["items"][0]["context_tokens"], 1000)
+
+        comb = eff["combined"]
+        self.assertEqual(comb["calls"], 4)
+        self.assertEqual(comb["uncached_input"], 4000)
+        self.assertEqual(comb["cache_read"], 6000)
+        self.assertEqual(comb["total_input"], 10000)
+        self.assertEqual(comb["output"], 650)
+        self.assertEqual(comb["cache_hit_pct"], 60.0)
+
+        out = self.run_report()
+        self.assertIn("Session efficiency", out)
+        self.assertIn("Startup tax: 1.3k tokens/turn", out)
+        self.assertIn("Cache hit: 60.0% (6.0k / 10.0k input)", out)
+        self.assertIn("Subagents (2): 2 call(s) · 1.5k fresh · 3.5k cached · 350 out", out)
 
 
 class FormatTest(unittest.TestCase):
