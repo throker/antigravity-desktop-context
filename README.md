@@ -11,6 +11,10 @@ In contrast to other context monitors, which estimate usage from the conversatio
 
 ![Context Usage side panel running inside the Antigravity 2.0 desktop app on macOS](docs/img/macos-panel.png)
 
+<p align="center">
+  <img src="docs/img/macos-panel-details.png" alt="Updated Context Usage side panel showing expandable categories, session efficiency, output split, SVG input timeline, and largest steps" width="360">
+</p>
+
 ![The agy CLI's built-in /context next to the Context Usage panel in the Antigravity 2.0 desktop app, on the same conversation](docs/img/cli-vs-panel.png)
 
 ## Installation
