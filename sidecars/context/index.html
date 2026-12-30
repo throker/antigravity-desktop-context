@@ -71,39 +71,115 @@
   .eff-row.total { border-top: 1px dashed var(--line); margin-top: 3px; padding-top: 5px; font-weight: 600; }
   .eff-meta { color: var(--dim); font-size: 12px; text-align: right; }
 
-  /* collapsible subagent list */
+  /* collapsible disclosure elements */
   details.sub-details { margin-top: 8px; }
+  details.disc > summary,
   details.sub-details > summary {
     list-style: none;
     display: flex;
     align-items: center;
     gap: 6px;
     cursor: pointer;
+    user-select: none;
+  }
+  details.disc > summary::-webkit-details-marker,
+  details.sub-details > summary::-webkit-details-marker { display: none; }
+  details.sub-details > summary {
     font-size: 12px;
     color: var(--dim);
     padding: 3px 0;
-    user-select: none;
   }
-  details.sub-details > summary:hover { color: var(--fg); }
+  details.sub-details > summary:hover,
+  details.cat-details > summary:hover { color: var(--fg); }
+  details.disc > summary::before,
   details.sub-details > summary::before {
     content: "";
     width: 0;
     height: 0;
     border-style: solid;
-    border-width: 4px 0 4px 6px;
-    border-color: transparent transparent transparent currentColor;
-    transition: transform 0.15s ease;
+    border-width: 3.5px 0 3.5px 5.5px;
+    border-color: transparent transparent transparent var(--dim);
     flex: none;
+    rotate: 0deg;
   }
-  details.sub-details[open] > summary::before { transform: rotate(90deg); }
-  @media (prefers-reduced-motion: reduce) {
-    details.sub-details > summary::before { transition: none; }
+  details.disc[open] > summary::before,
+  details.sub-details[open] > summary::before { rotate: 90deg; }
+  details.disc::details-content,
+  details.sub-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  details.disc:not([open])::details-content,
+  details.sub-details:not([open])::details-content { block-size: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    details.disc > summary::before,
+    details.sub-details > summary::before { transition: rotate 0.15s ease; }
+    details.disc::details-content,
+    details.sub-details::details-content {
+      transition: block-size, content-visibility, display;
+      transition-duration: 0.2s;
+      transition-timing-function: ease-in-out;
+      transition-behavior: allow-discrete;
+    }
   }
   .sub-list { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
   .sub-item { border-left: 2px solid var(--line); padding-left: 8px; font-size: 12px; }
   .sub-head { display: flex; justify-content: space-between; gap: 8px; }
   .sub-name { font-weight: 600; }
   .sub-sub { color: var(--dim); font-size: 11.5px; }
+
+  /* expandable category sub-items */
+  details.cat-details > summary.row {
+    display: grid;
+    grid-template-columns: 7px 10px 1fr auto 42px;
+    gap: 6px;
+  }
+  .cat-label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+  .cat-count { font-size: 11px; color: var(--dim); }
+  .cat-items {
+    margin: 2px 0 6px 18px;
+    padding-left: 8px;
+    border-left: 1.5px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cat-item {
+    display: grid;
+    grid-template-columns: 1fr auto 40px;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--dim);
+    padding: 1px 0;
+  }
+  .cat-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* output split bar */
+  .split-wrap { margin-top: 8px; }
+  .split-head { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--dim); margin-bottom: 4px; }
+  .split-bar { display: flex; height: 5px; border-radius: 999px; overflow: hidden; background: var(--empty); gap: 1px; }
+  .split-think { background: var(--c-custom); }
+  .split-resp { background: var(--c-agent); }
+
+  /* turn-by-turn SVG timeline */
+  .tl-wrap { margin-top: 10px; }
+  .tl-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; color: var(--dim); margin-bottom: 4px; }
+  .tl-svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .tl-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--dim); margin-top: 4px; }
+  .tl-key { display: inline-flex; align-items: center; gap: 4px; }
+  .tl-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+  .tl-tick { width: 2px; height: 8px; border-radius: 1px; display: inline-block; }
+
+  /* largest steps in context */
+  .bloat-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+  .bloat-item { font-size: 12px; }
+  .bloat-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .bloat-label { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bloat-step { color: var(--dim); font-weight: 400; font-size: 11px; margin-right: 4px; }
+  .bloat-detail { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bloat-bar { height: 3px; border-radius: 999px; background: color-mix(in srgb, var(--dim) 18%, transparent); margin-top: 3px; overflow: hidden; }
+  .bloat-fill { height: 100%; background: var(--c-tool); border-radius: 999px; }
 
   /* grid: each dot is 1% of the context window */
   .grid { display: grid; grid-template-columns: repeat(20, 1fr); gap: 4px; max-width: 320px; margin-bottom: 4px; }
@@ -151,7 +227,7 @@
   let workspace = '';
   let report = null;
   let lastJson = '';
-  let subagentsOpen = false;
+  const openDetails = new Set();
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -178,9 +254,25 @@
     return `<div class="grid" title="Each dot is 1% of the context window">${dots}</div>`;
   }
 
-  function categoryRow(c, limit) {
+  function categoryRow(c) {
     const color = CONVERSATION[c.key] || (SYSTEM.has(c.key) ? 'var(--c-system)' : 'var(--c-custom)');
     const shape = CONVERSATION[c.key] ? '' : ' sq';
+    const items = c.items || [];
+    if (items.length > 1) {
+      const key = `cat:${c.key}`;
+      const isOpen = openDetails.has(key);
+      const subRows = items.map((it) =>
+        `<div class="cat-item" title="${esc(it.name)}: ${it.tokens.toLocaleString()} tokens">`
+        + `<span class="cat-item-name">${esc(it.name)}</span>`
+        + `<span class="num">${fmtTok(it.tokens)}</span>`
+        + `<span class="num" style="text-align:right">${it.pct.toFixed(1)}%</span></div>`
+      ).join('');
+      return `<details class="disc cat-details" data-detail-key="${esc(key)}"${isOpen ? ' open' : ''}>`
+        + `<summary class="row"><span class="mark${shape}" style="background:${color}"></span>`
+        + `<span class="cat-label">${esc(c.name)} <span class="cat-count">(${items.length})</span></span>`
+        + `<span class="tok num">${fmtTok(c.tokens)}</span><span class="p num">${c.pct.toFixed(1)}%</span></summary>`
+        + `<div class="cat-items">${subRows}</div></details>`;
+    }
     return `<div class="row"><span class="mark${shape}" style="background:${color}"></span><span>${esc(c.name)}</span>`
       + `<span class="tok num">${fmtTok(c.tokens)}</span><span class="p num">${c.pct.toFixed(1)}%</span></div>`;
   }
@@ -253,6 +345,99 @@
     return parts.join(' · ');
   }
 
+  function outputSplitBar(comb) {
+    if (!comb || comb.output <= 0 || comb.thinking <= 0) return '';
+    const thinkPct = Math.min(100, (comb.thinking / comb.output) * 100);
+    const respPct = Math.max(0, 100 - thinkPct);
+    return `<div class="split-wrap">
+      <div class="split-head"><span>Output split</span><span class="num">${fmtTok(comb.thinking)} think (${thinkPct.toFixed(0)}%) · ${fmtTok(comb.response)} resp (${respPct.toFixed(0)}%)</span></div>
+      <div class="split-bar" role="img" aria-label="${thinkPct.toFixed(0)}% thinking tokens, ${respPct.toFixed(0)}% response tokens">
+        <div class="split-think" style="width:${thinkPct.toFixed(1)}%"></div>
+        <div class="split-resp" style="width:${respPct.toFixed(1)}%"></div>
+      </div>
+    </div>`;
+  }
+
+  function timelineChart(r) {
+    const tl = r.timeline || [];
+    if (tl.length < 2) return '';
+    const W = 320, H = 64, PAD_T = 6, PAD_B = 4, PAD_X = 2;
+    const innerW = W - PAD_X * 2;
+    const innerH = H - PAD_T - PAD_B;
+    const budget = r.request_budget_tokens || 0;
+    const peak = Math.max(...tl.map((p) => p.input), 1);
+    const showBudget = budget > 0 && budget < (r.limit_tokens || Infinity) && budget <= peak * 1.45;
+    const yMax = showBudget ? Math.max(peak, budget) * 1.08 : peak * 1.08;
+    const xOf = (i) => PAD_X + (tl.length === 1 ? innerW / 2 : (i / (tl.length - 1)) * innerW);
+    const yOf = (v) => PAD_T + innerH - (v / yMax) * innerH;
+
+    const linePts = tl.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.input).toFixed(1)}`).join(' ');
+    const areaPts = `${xOf(0).toFixed(1)},${(PAD_T + innerH).toFixed(1)} ${linePts} ${xOf(tl.length - 1).toFixed(1)},${(PAD_T + innerH).toFixed(1)}`;
+    const budgetY = showBudget ? yOf(budget).toFixed(1) : null;
+
+    const misses = [];
+    const comps = [];
+    tl.forEach((p, i) => {
+      const cx = xOf(i).toFixed(1);
+      const cy = yOf(p.input).toFixed(1);
+      if (p.compaction) {
+        comps.push(`<line x1="${cx}" y1="${PAD_T}" x2="${cx}" y2="${PAD_T + innerH}" stroke="#81c995" stroke-width="1.2" stroke-dasharray="2 2"><title>Call ${p.call}: compacted to ${fmtTok(p.input)}</title></line>`);
+      } else if (p.cache_miss) {
+        misses.push(`<circle cx="${cx}" cy="${cy}" r="2.6" fill="#f9ab00" stroke="var(--background, #1e1e1e)" stroke-width="0.8"><title>Call ${p.call}: cold/re-prefill (${fmtTok(p.uncached)} fresh / ${fmtTok(p.input)} in)</title></circle>`);
+      }
+    });
+
+    const latest = tl[tl.length - 1];
+    const desc = `Input context across ${tl.length} model calls; peak ${fmtTok(peak)}, ${misses.length} cache-miss spike(s), ${comps.length} compaction drop(s).`;
+    return `<div class="tl-wrap">
+      <div class="tl-head"><span>Input timeline (${tl.length} calls)</span><span class="num">peak ${fmtTok(peak)} · last ${fmtTok(latest.input)}</span></div>
+      <svg class="tl-svg" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="tl-title tl-desc">
+        <title id="tl-title">Turn-by-turn context growth</title>
+        <desc id="tl-desc">${esc(desc)}</desc>
+        <line x1="${PAD_X}" y1="${PAD_T + innerH}" x2="${W - PAD_X}" y2="${PAD_T + innerH}" stroke="var(--line)" stroke-width="1"/>
+        ${budgetY != null ? `<line x1="${PAD_X}" y1="${budgetY}" x2="${W - PAD_X}" y2="${budgetY}" stroke="#f9ab00" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="3 3"><title>Trim budget: ${fmtTok(budget)}</title></line>` : ''}
+        <polygon points="${areaPts}" fill="var(--c-agent)" fill-opacity="0.16"/>
+        <polyline points="${linePts}" fill="none" stroke="var(--c-agent)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+        ${comps.join('')}
+        ${misses.join('')}
+      </svg>
+      <div class="tl-legend">
+        ${misses.length ? `<span class="tl-key"><span class="tl-dot" style="background:#f9ab00"></span>${misses.length} cache miss${misses.length === 1 ? '' : 'es'}</span>` : '<span class="tl-key">No cold spikes</span>'}
+        ${comps.length ? `<span class="tl-key"><span class="tl-tick" style="background:#81c995"></span>${comps.length} compaction${comps.length === 1 ? '' : 's'}</span>` : ''}
+        ${showBudget ? `<span class="tl-key">⋯ ${fmtTok(budget)} budget</span>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function topStepsSection(r) {
+    const items = r.top_steps || [];
+    if (!items.length) return '';
+    const maxTok = items[0].tokens || 1;
+    const isExact = items.every((s) => s.exact);
+    const key = 'top-steps';
+    const isOpen = openDetails.has(key);
+    const top1 = items[0];
+    const hint = `${fmtTok(top1.tokens)}${isExact ? '' : ' est.'}`;
+    const rows = items.map((s) => {
+      const w = Math.max(4, Math.min(100, (s.tokens / maxTok) * 100));
+      const detail = s.detail ? `<div class="bloat-detail" title="${esc(s.detail)}">${esc(s.detail)}</div>` : '';
+      return `<div class="bloat-item">
+        <div class="bloat-head">
+          <span class="bloat-label"><span class="bloat-step num">#${s.step}</span>${esc(s.label)}</span>
+          <span class="num">${fmtTok(s.tokens)}${s.exact ? '' : ' <span class="dim">est</span>'}</span>
+        </div>
+        ${detail}
+        <div class="bloat-bar"><div class="bloat-fill" style="width:${w.toFixed(1)}%"></div></div>
+      </div>`;
+    }).join('');
+    return `<section>
+      <details class="disc" data-detail-key="${key}"${isOpen ? ' open' : ''}>
+        <summary><span style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)">Largest steps</span><span class="dim num" style="margin-left:auto;font-size:11px">top: ${esc(hint)}</span></summary>
+        <div class="bloat-list">${rows}</div>
+      </details>
+    </section>`;
+  }
+
   function efficiency(r) {
     const eff = r.efficiency;
     if (!eff) return '';
@@ -270,12 +455,13 @@
       ? `${eff.startup_overhead_pct.toFixed(1)}% · Rules, tools & MCP`
       : 'No fixed overhead recorded';
 
+    const outTitle = (c) => c.thinking > 0 ? ` title="${fmtTok(c.thinking)} thinking · ${fmtTok(c.response)} response"` : '';
     let rows = '';
     if (combined.calls > 0) {
-      rows += `<div class="eff-row"><span>Main chat</span><span class="eff-meta num">${esc(formatCallsSummary(parent))}</span></div>`;
+      rows += `<div class="eff-row"${outTitle(parent)}><span>Main chat</span><span class="eff-meta num">${esc(formatCallsSummary(parent))}</span></div>`;
       if (subagents.count > 0) {
-        rows += `<div class="eff-row"><span>Subagents (${subagents.count})</span><span class="eff-meta num">${esc(formatCallsSummary(subagents))}</span></div>`;
-        rows += `<div class="eff-row total"><span>Total work</span><span class="eff-meta num">${esc(formatCallsSummary(combined))}</span></div>`;
+        rows += `<div class="eff-row"${outTitle(subagents)}><span>Subagents (${subagents.count})</span><span class="eff-meta num">${esc(formatCallsSummary(subagents))}</span></div>`;
+        rows += `<div class="eff-row total"${outTitle(combined)}><span>Total work</span><span class="eff-meta num">${esc(formatCallsSummary(combined))}</span></div>`;
       }
     }
 
@@ -285,13 +471,14 @@
         const meta = [];
         if (s.model) meta.push(s.model);
         if (s.context_tokens > 0) meta.push(`${fmtTok(s.context_tokens)} ctx`);
-        const stats = s.calls > 0 ? formatCallsSummary(s) : 'No API calls recorded';
+        let stats = s.calls > 0 ? formatCallsSummary(s) : 'No API calls recorded';
+        if (s.thinking > 0) stats += ` (${fmtTok(s.thinking)} think)`;
         return `<div class="sub-item">
           <div class="sub-head"><span class="sub-name">${esc(s.agent_name)}</span><span class="sub-sub num">${esc(meta.join(' · '))}</span></div>
           <div class="sub-sub num">${esc(stats)}</div>
         </div>`;
       }).join('');
-      subList = `<details class="sub-details" id="sub-details"${subagentsOpen ? ' open' : ''}>
+      subList = `<details class="sub-details" data-detail-key="subagents"${openDetails.has('subagents') ? ' open' : ''}>
         <summary>Subagent runs (${subagents.count})</summary>
         <p class="note" style="margin:4px 0 6px">Subagents run in isolated context windows so their tool reads don't bloat this chat.</p>
         <div class="sub-list">${items}</div>
@@ -313,6 +500,8 @@
         </div>
       </div>
       ${rows}
+      ${outputSplitBar(combined)}
+      ${timelineChart(r)}
       ${subList}
     </section>`;
   }
@@ -333,6 +522,7 @@
       ${grid(r)}
       ${categories(r)}
       ${efficiency(r)}
+      ${topStepsSection(r)}
       ${checkpoints(r)}
       ${files('Knowledge files', '/rules', r.knowledge_files)}
       ${files('Artifact files', '/artifact', r.artifact_files)}
@@ -340,10 +530,12 @@
       ${files('System files', 'auto-loaded', r.system_files)}
       <footer><span>Related: /artifact · /skill · /rewind</span><span>Updated ${esc(new Date(r.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span></footer>`;
     document.getElementById('copy').addEventListener('click', copy);
-    const subDetails = document.getElementById('sub-details');
-    if (subDetails) {
-      subDetails.addEventListener('toggle', () => { subagentsOpen = subDetails.open; });
-    }
+    main.querySelectorAll('details[data-detail-key]').forEach((el) => {
+      el.addEventListener('toggle', () => {
+        const key = el.getAttribute('data-detail-key');
+        if (el.open) openDetails.add(key); else openDetails.delete(key);
+      });
+    });
   }
 
   function showMessage(text) {

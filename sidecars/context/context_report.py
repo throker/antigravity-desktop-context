@@ -133,6 +133,7 @@ STEP_TYPES = {
     "CLOUD_SQL_UPDATE_SCHEMA": 135, "RPC_ACTION": 136, "CLOUD_SQL_EXECUTE_SQL": 137,
     "ASK_QUESTION": 138, "DIRECTORY_RULES": 139, "TOOL_SEARCH": 140,
 }
+STEP_TYPE_NAMES = {v: k for k, v in STEP_TYPES.items()}
 
 CAT_USER, CAT_AGENT, CAT_TOOL, CAT_CHECKPOINT, CAT_SYSTEM = 0, 1, 2, 3, 4
 
@@ -213,8 +214,9 @@ def is_skill_file(path: str) -> bool:
 
 
 class Step:
-    def __init__(self, pos: int, payload: bytes, step_type: int, status: int, metadata: bytes | None):
+    def __init__(self, pos: int, payload: bytes, step_type: int, status: int, metadata: bytes | None, idx: int | None = None):
         self.pos = pos
+        self.idx = idx if idx is not None else pos
         self.pb = Msg(payload)
         self.type = self.pb.int(1) if self.pb.has(1) else step_type
         self.status = self.pb.int(4) if self.pb.has(4) else status
@@ -378,6 +380,137 @@ def detect_system_files(home: str, workspace: str | None, app_dir: str) -> list[
     return [(p, 0) for p in found]
 
 
+def _preview_text(text: str, max_len: int = 72) -> str:
+    line = " ".join((text or "").split())
+    if len(line) > max_len:
+        return line[: max_len - 1].rstrip() + "…"
+    return line
+
+
+def _preview_path(path: str, max_len: int = 64) -> str:
+    p = path.replace("\\", "/")
+    if len(p) <= max_len:
+        return p
+    parts = [seg for seg in p.split("/") if seg]
+    if len(parts) >= 2:
+        tail = "/".join(parts[-2:])
+        if len(tail) + 2 <= max_len:
+            return "…/" + tail
+        return "…" + parts[-1][-(max_len - 1) :]
+    return "…" + p[-(max_len - 1) :]
+
+
+def describe_step(step: Step) -> tuple[str, str]:
+    """Human-friendly (label, detail) for a step, used by top bloat steps."""
+    if step.type == 14:  # USER_INPUT
+        ui = step.payload(STEP_USER_INPUT)
+        return "User message", _preview_text(ui.str(2) if ui is not None else "")
+    if step.type == 15:  # PLANNER_RESPONSE
+        pr = step.payload(STEP_PLANNER_RESPONSE)
+        if pr is not None:
+            resp = pr.str(1)
+            if resp.strip():
+                return "Agent response", _preview_text(resp)
+            tcs = [tc.str(2) for tc in pr.msgs(7) if tc.str(2)]
+            if tcs:
+                return "Agent tool call", _preview_text("→ " + ", ".join(dict.fromkeys(tcs)))
+            if pr.str(3).strip():
+                return "Agent thinking", _preview_text(pr.str(3))
+        return "Agent response", ""
+    if step.type == 23:  # CHECKPOINT
+        ck = step.payload(STEP_CHECKPOINT)
+        intent = ck.str(4) if ck is not None else ""
+        if not intent and ck is not None:
+            intent = f"steps {ck.int(11)}–{ck.int(12)}"
+        return "Checkpoint", _preview_text(intent)
+    tc = step.md.msg(4)
+    if tc is not None and tc.str(2):
+        name = tc.str(2)
+        raw_args = tc.str(3)
+        detail = ""
+        if raw_args:
+            try:
+                args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                args = None
+            if isinstance(args, dict):
+                if name == "call_mcp_tool" and args.get("ServerName") and args.get("ToolName"):
+                    detail = f"{args['ServerName']}/{args['ToolName']}"
+                elif isinstance(args.get("toolSummary"), str) and args["toolSummary"].strip():
+                    detail = args["toolSummary"].strip()
+                else:
+                    for key in ("Path", "AbsolutePath", "FilePath", "TargetFile", "SearchPath", "DirectoryPath"):
+                        val = args.get(key)
+                        if isinstance(val, str) and val.strip():
+                            detail = _preview_path(shorten_path(val.strip()))
+                            return name, detail
+                    for key in ("CommandLine", "query", "Query", "Url", "URL", "Pattern", "pattern", "Prompt"):
+                        val = args.get(key)
+                        if isinstance(val, str) and val.strip():
+                            detail = val.strip()
+                            break
+        return name, _preview_text(detail)
+    fallback = STEP_TYPE_NAMES.get(step.type, f"STEP_{step.type}")
+    return fallback.replace("_", " ").capitalize(), ""
+
+
+def collect_top_steps(
+    steps: list[Step],
+    chat_items: list[Msg],
+    chat_items_ok: bool,
+    has_newer: bool,
+    newer_pos: int,
+    limit: int,
+    max_items: int = 6,
+) -> list[dict]:
+    """Largest steps currently in context, preferring exact server-reported chat item tokens."""
+    by_idx = {s.idx: s for s in steps}
+    by_pos = {s.pos: s for s in steps}
+    scored: list[tuple[int, int, str, str, str, bool]] = []
+    if chat_items_ok and not has_newer:
+        for it in chat_items:
+            tok = it.int(3, signed32=True)
+            if tok <= 0:
+                continue
+            left, sep, right = it.str(1).partition(": ")
+            if not sep:
+                continue
+            idx = int(left)
+            step = by_idx.get(idx) or by_pos.get(idx)
+            if step is not None:
+                label, detail = describe_step(step)
+                stype = STEP_TYPE_NAMES.get(step.type, right)
+            else:
+                label, detail, stype = right.replace("_", " ").capitalize(), "", right
+            scored.append((tok, idx, stype, label, detail, True))
+    else:
+        for pos, step in enumerate(steps):
+            if has_newer and pos < newer_pos:
+                continue
+            if step.type == 23 and not has_newer:
+                continue
+            tok = checkpoint_summary_tokens(step) if (has_newer and pos == newer_pos) else step_tokens(step)
+            if tok <= 0:
+                continue
+            label, detail = describe_step(step)
+            stype = STEP_TYPE_NAMES.get(step.type, f"STEP_{step.type}")
+            scored.append((tok, step.idx, stype, label, detail, False))
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [
+        {
+            "step": idx,
+            "type": stype,
+            "label": label,
+            "detail": detail,
+            "tokens": tok,
+            "pct": round(pct(tok, limit), 1),
+            "exact": exact,
+        }
+        for tok, idx, stype, label, detail, exact in scored[:max_items]
+    ]
+
+
 def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
     st = {k: 0 for k in (
         "user", "agent", "tool", "checkpoint", "system_messages", "system_prompt", "system_tools",
@@ -388,6 +521,9 @@ def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
     st["active_checkpoint"] = -1
     checkpoints, knowledge, artifacts, skill_files = [], [], [], []
     seen_k, seen_a, seen_s = set(), set(), set()
+    breakdown_items: dict[str, list[tuple[str, int]]] = {}
+    chat_items: list[Msg] = []
+    chat_items_ok = False
 
     chat = gen.msg(1) if gen is not None else None
     chat_start = chat.msg(9) if chat is not None else None
@@ -443,7 +579,17 @@ def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
     if breakdown is not None:
         st["has_breakdown"] = True
         seen_prompt = seen_tools = False
-        chat_tok, chat_items = 0, []
+        chat_tok = 0
+        group_key_map = {
+            TOKEN_TOOLS: "system_tools",
+            TOKEN_RULES: "rules",
+            TOKEN_MCP_TOOLS: "mcp_tools",
+            TOKEN_SKILLS: "skills",
+            TOKEN_SUBAGENTS: "subagents",
+            TOKEN_WORKFLOWS: "legacy_workflows",
+            TOKEN_PLUGINS: "plugins",
+            TOKEN_FLOWS: "workflows",
+        }
         for g in breakdown.msgs(1):
             gtype, gtok = g.int(2), g.int(4, signed32=True)
             if gtype == TOKEN_SYSTEM_PROMPT:
@@ -452,34 +598,36 @@ def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
                     name, ctok = child.str(1), child.int(3, signed32=True)
                     if name == "flows":
                         st["workflows"] += ctok
+                        if ctok > 0:
+                            breakdown_items.setdefault("workflows", []).append((name, ctok))
                     elif name == "skills":
                         st["skills"] += ctok
+                        if ctok > 0:
+                            breakdown_items.setdefault("skills", []).append((name, ctok))
                     elif name == "subagents":
                         st["subagents"] += ctok
+                        if ctok > 0:
+                            breakdown_items.setdefault("subagents", []).append((name, ctok))
                     else:
+                        if name and ctok > 0:
+                            breakdown_items.setdefault("system_prompt", []).append((name, ctok))
                         continue
                     extracted += ctok
                 st["system_prompt"] = gtok - extracted
                 seen_prompt = True
-            elif gtype == TOKEN_TOOLS:
-                st["system_tools"] = gtok
-                seen_tools = True
-            elif gtype == TOKEN_RULES:
-                st["rules"] += gtok
-            elif gtype == TOKEN_MCP_TOOLS:
-                st["mcp_tools"] += gtok
-            elif gtype == TOKEN_SKILLS:
-                st["skills"] += gtok
-            elif gtype == TOKEN_SUBAGENTS:
-                st["subagents"] += gtok
             elif gtype == TOKEN_CHAT_MESSAGES:
                 chat_tok, chat_items = gtok, g.msgs(5)
-            elif gtype == TOKEN_WORKFLOWS:
-                st["legacy_workflows"] += gtok
-            elif gtype == TOKEN_PLUGINS:
-                st["plugins"] += gtok
-            elif gtype == TOKEN_FLOWS:
-                st["workflows"] += gtok
+            elif gtype in group_key_map:
+                gkey = group_key_map[gtype]
+                if gtype == TOKEN_TOOLS:
+                    st["system_tools"] = gtok
+                    seen_tools = True
+                else:
+                    st[gkey] += gtok
+                for child in g.msgs(5):
+                    name, ctok = child.str(1), child.int(3, signed32=True)
+                    if name and ctok > 0:
+                        breakdown_items.setdefault(gkey, []).append((name, ctok))
 
         if not seen_prompt and not seen_tools and chat_tok:
             usage = chat.msg(4)
@@ -489,6 +637,7 @@ def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
 
         if chat_tok and not has_newer:
             ok, cats = chat_tokens_by_category(chat_items)
+            chat_items_ok = ok
             if ok:
                 st["user"], st["agent"], st["tool"], st["system_messages"] = cats
             else:
@@ -516,6 +665,11 @@ def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
     st["knowledge_files"] = knowledge
     st["artifact_files"] = artifacts
     st["skill_files"] = skill_files
+    st["breakdown_items"] = {
+        k: [{"name": name, "tokens": tok, "pct": round(pct(tok, limit), 1)} for name, tok in sorted(items, key=lambda x: (-x[1], x[0]))]
+        for k, items in breakdown_items.items()
+    }
+    st["top_steps"] = collect_top_steps(steps, chat_items, chat_items_ok, has_newer, newer_pos, limit)
     return st
 
 
@@ -671,6 +825,9 @@ def render_efficiency(eff: dict | None, limit: int, budget: int) -> str:
             f" └ Subagents ({sub['count']}): {sub['calls']} call(s) · {fmt_tok(sub['uncached_input'])} fresh · "
             f"{fmt_tok(sub['cache_read'])} cached · {fmt_tok(sub['output'])} out\n"
         )
+    if comb["thinking"] > 0 and comb["output"] > 0:
+        think_pct = comb["thinking"] / comb["output"] * 100.0
+        out.append(f" └ Output split: {fmt_tok(comb['thinking'])} think ({think_pct:.0f}%) · {fmt_tok(comb['response'])} resp\n")
     return "".join(out)
 
 
@@ -743,7 +900,7 @@ def _with_ro_db(db_path: Path, query_fn):
 
 def _query_db(conn: sqlite3.Connection) -> tuple[list[Step], list[Msg]]:
     rows = conn.execute("SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx").fetchall()
-    steps = [Step(pos, r[4] or b"", r[1], r[2], r[3]) for pos, r in enumerate(rows)]
+    steps = [Step(pos, r[4] or b"", r[1], r[2], r[3], idx=r[0]) for pos, r in enumerate(rows)]
     gen_rows = conn.execute("SELECT data FROM gen_metadata ORDER BY idx").fetchall()
     gens = [Msg(r[0]) for r in gen_rows if r[0]]
     return steps, gens
@@ -756,6 +913,41 @@ def load_with_generations(db_path: Path) -> tuple[list[Step], list[Msg]]:
 def load(db_path: Path) -> tuple[list[Step], Msg | None]:
     steps, gens = load_with_generations(db_path)
     return steps, (gens[-1] if gens else None)
+
+
+def build_timeline(gens: list[Msg]) -> list[dict]:
+    """Per-call input growth, cache-miss spikes, and compaction drops for the SVG timeline."""
+    points: list[dict] = []
+    prev_total = 0
+    call = 0
+    for g in gens:
+        chat = g.msg(1)
+        usage = chat.msg(4) if chat is not None else None
+        if usage is None:
+            continue
+        u_in, c_in = usage.int(2), usage.int(5)
+        out, think, resp = usage.int(3), usage.int(9), usage.int(10)
+        if not (u_in or c_in or out or think or resp):
+            continue
+        call += 1
+        total_in = u_in + c_in
+        compaction = prev_total > 0 and total_in < prev_total * 0.72
+        cache_miss = call > 1 and not compaction and total_in > 0 and (
+            c_in == 0 or (u_in > max(prev_total * 0.35, 10_000) and u_in > c_in)
+        )
+        points.append({
+            "call": call,
+            "input": total_in,
+            "uncached": u_in,
+            "cached": c_in,
+            "output": out,
+            "thinking": think,
+            "response": resp if resp else max(0, out - think),
+            "cache_miss": cache_miss,
+            "compaction": compaction,
+        })
+        prev_total = total_in
+    return points
 
 
 def summarize_generations(gens: list[Msg]) -> dict:
@@ -1040,6 +1232,7 @@ def main():
     summaries_db = Path(args.summaries_db).expanduser() if args.summaries_db else None
     subagents = find_subagents(conv_id, db_path.parent, summaries_db, catalog)
     efficiency = build_efficiency(st, gens, subagents, limit, budget)
+    timeline = build_timeline(gens)
     text = render(st, model, system_files, args.width, False, efficiency, budget)
 
     if args.json:
@@ -1060,11 +1253,20 @@ def main():
             "compacted": st["compacted"],
             "checkpoint_buffer": st["checkpoint"],
             "categories": [
-                {"icon": icon, "name": name, "key": key, "tokens": st[key], "pct": round(pct(st[key], limit), 1)}
+                {
+                    "icon": icon,
+                    "name": name,
+                    "key": key,
+                    "tokens": st[key],
+                    "pct": round(pct(st[key], limit), 1),
+                    **({"items": st["breakdown_items"][key]} if st["breakdown_items"].get(key) else {}),
+                }
                 for icon, name, key, always in CATEGORIES
                 if always or st[key]
             ],
             "efficiency": efficiency,
+            "timeline": timeline,
+            "top_steps": st["top_steps"],
             "active_checkpoint": st["active_checkpoint"],
             "checkpoints": st["checkpoints"],
             "knowledge_files": [{"path": p, "tokens": t} for p, t in st["knowledge_files"]],

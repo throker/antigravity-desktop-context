@@ -484,6 +484,66 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Startup tax: 1.3k tokens/turn", out)
         self.assertIn("Cache hit: 60.0% (6.0k / 10.0k input)", out)
         self.assertIn("Subagents (2): 2 call(s) · 1.5k fresh · 3.5k cached · 350 out", out)
+        self.assertIn("Output split: 190 think (29%) · 460 resp", out)
+
+    def test_breakdown_items_timeline_and_top_steps(self):
+        self.db.step(USER_INPUT, payload_field=P_USER, payload=user_input("Audit MCP overhead"))
+        self.db.step(PLANNER_RESPONSE, metadata=f(9, usage(900, 120, thinking=40, response=80)),
+                     payload_field=P_PLANNER, payload=planner("Let me inspect the files."))
+        read_args = json.dumps({"Path": str(self.home / "notes" / "big.md")})
+        mcp_args = json.dumps({"ServerName": "zammad", "ToolName": "search_tickets"})
+        self.db.step(GENERIC, metadata=f(4, m(f(2, "read_file"), f(3, read_args))), payload_field=140, payload=f(2, b""))
+        self.db.step(GENERIC, metadata=f(4, m(f(2, "call_mcp_tool"), f(3, mcp_args))), payload_field=140, payload=f(2, b""))
+
+        # Call 1: initial prefill
+        self.db.generation([group(1, 500), group(7, 100, ("0: USER_INPUT", 100))],
+                           usage=usage(5000, 120, 0, thinking=40, response=80))
+        # Call 2: cold cache miss (0 cached)
+        self.db.generation([group(1, 500), group(7, 100, ("0: USER_INPUT", 100))],
+                           usage=usage(8000, 100, 0, thinking=20, response=80))
+        # Call 3: compaction drop (8000 -> 3000)
+        self.db.generation([
+            group(1, 1000, ("identity", 100), ("guidelines", 400), ("skills", 200)),
+            group(2, 600, ("read_file", 450), ("run_command", 150)),
+            group(4, 300, ("zammad", 200), ("vikunja", 100)),
+            group(7, 10000, ("0: USER_INPUT", 500), ("1: PLANNER_RESPONSE", 1500), ("2: GENERIC", 6000), ("3: GENERIC", 2000)),
+        ], usage=usage(3000, 200, 0, thinking=50, response=150))
+
+        r = self.report()
+        by_key = {c["key"]: c for c in r["categories"]}
+
+        # Per-item breakdown preserved, sorted descending, extracted skills moved out of system_prompt
+        self.assertEqual([i["name"] for i in by_key["system_prompt"]["items"]], ["guidelines", "identity"])
+        self.assertEqual([i["name"] for i in by_key["skills"]["items"]], ["skills"])
+        self.assertEqual([i["name"] for i in by_key["system_tools"]["items"]], ["read_file", "run_command"])
+        self.assertEqual([i["tokens"] for i in by_key["mcp_tools"]["items"]], [200, 100])
+
+        # Timeline detects cache miss on call 2 and compaction drop on call 3
+        tl = r["timeline"]
+        self.assertEqual(len(tl), 3)
+        self.assertEqual((tl[0]["cache_miss"], tl[0]["compaction"]), (False, False))
+        self.assertEqual((tl[1]["cache_miss"], tl[1]["compaction"]), (True, False))
+        self.assertEqual((tl[2]["cache_miss"], tl[2]["compaction"]), (False, True))
+
+        # Top steps use exact chat_items tokens and human-friendly labels/details
+        ts = r["top_steps"]
+        self.assertEqual(ts[0]["step"], 2)
+        self.assertEqual(ts[0]["label"], "read_file")
+        self.assertTrue(ts[0]["detail"].endswith("/notes/big.md"))
+        self.assertEqual(ts[0]["tokens"], 6000)
+        self.assertTrue(ts[0]["exact"])
+        self.assertEqual(ts[1]["label"], "call_mcp_tool")
+        self.assertEqual(ts[1]["detail"], "zammad/search_tickets")
+        self.assertEqual(ts[2]["label"], "Agent response")
+        self.assertEqual(ts[3]["label"], "User message")
+
+    def test_top_steps_fallback_without_generation(self):
+        self.db.step(USER_INPUT, payload_field=P_USER, payload=user_input("a" * 80))
+        self.db.step(GENERIC, metadata=m(tool_call("x" * 40), f(23, 300)))
+        r = self.report()
+        self.assertEqual(len(r["top_steps"]), 2)
+        self.assertEqual(r["top_steps"][0]["tokens"], 300)
+        self.assertFalse(r["top_steps"][0]["exact"])
 
 
 class FormatTest(unittest.TestCase):
