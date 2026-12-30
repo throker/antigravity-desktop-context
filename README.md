@@ -2,9 +2,10 @@
 
 A **Context Usage** side panel for the **Antigravity 2.0 desktop app**, based on the Antigravity CLI's `/context` command.
 
-> **Fork Notice (`throker/antigravity-desktop-context`)**: Forked from [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) specifically to improve **macOS compatibility** and fix runtime errors encountered during real-world usage. These changes **should work on Windows too** (using cross-platform Python standard library paths and `file:///` URIs), though this fork's modifications have only been tested directly on macOS:
+> **Fork Notice (`throker/antigravity-desktop-context`)**: Forked from [`dimitr-io/antigravity-desktop-context`](https://github.com/dimitr-io/antigravity-desktop-context) to improve **macOS compatibility**, fix SQLite WAL runtime errors, and add session-efficiency and bloat diagnostics. These changes **should work on Windows too** (using cross-platform Python standard library paths and `file:///` URIs), though this fork's modifications have only been tested directly on macOS:
 > - **macOS Python 3.9 compatibility:** Adds `from __future__ import annotations` so macOS `/usr/bin/python3` (Xcode Command Line Tools 3.9.x, which precedes Homebrew in Antigravity's GUI `PATH`) runs cleanly alongside Python 3.10+.
 > - **SQLite WAL idle/checkpoint error fixes:** Falls back from `mode=ro` to `mode=ro&immutable=1` when an idle or restarted conversation database has no `-wal`/`-shm` files, and falls back to an isolated temporary copy if a non-empty `-wal` exists without `-shm`—fixing `sqlite3.OperationalError: unable to open database file`.
+> - **Session efficiency & context diagnostics:** Adds cache reuse and startup-tax KPIs, main-chat + subagent token aggregation, expandable category sub-items, a thinking/response output split bar, a turn-by-turn SVG input timeline, and a ranked **Largest steps** section.
 
 In contrast to other context monitors, which estimate usage from the conversation's transcript (roughly one token per four characters) and sort it into categories of their own, this panel reads the token breakdown that Antigravity records for every model call, the same data the CLI's `/context` uses. The accounting is ported from the CLI binary itself, so the categories, totals, checkpoints and files match `agy /context` on the same conversation, and the context window and model name come live from the app's model catalog.
 
@@ -47,9 +48,15 @@ To update, run `git pull` inside that folder, then toggle the plugin off and on 
 
 The report follows the CLI's `/context` (`cli/model.ContextModel` in agy 1.4.4), ported from the CLI binary:
 
-- **Header**: model name, used/limit tokens and percentage.
+- **Header & trim threshold**: model name, used/limit tokens, percentage, and a history-trim threshold line (turns amber at `≥80%` when the per-request budget is smaller than the native window).
 - **Usage grid**: each dot is 1% of the context window. Segments, in order: system (prompt + tools + overhead), user messages, agent responses, tool calls, customizations, then free space. Every non-empty segment gets at least one dot.
-- **Token usage**: `User messages`, `Agent responses` and `Tool calls` always show; `System messages`, `System prompt`, `System tools`, `System overhead`, `Rules`, `Skills`, `Subagents`, `Legacy workflows`, `Workflows`, `Plugins` and `MCP tools` show only when non-zero. Then `Free space`, and the `Checkpoint buffer` (tokens in checkpoint steps, not counted in usage).
+- **Token usage (expandable)**: `User messages`, `Agent responses` and `Tool calls` always show; `System messages`, `System prompt`, `System tools`, `System overhead`, `Rules`, `Skills`, `Subagents`, `Legacy workflows`, `Workflows`, `Plugins` and `MCP tools` show only when non-zero. Categories with multiple recorded sub-items (such as `System prompt` sections and individual `System tools` schemas) expand inline to show per-item token counts. Then `Free space`, and the `Checkpoint buffer` (tokens in checkpoint steps, not counted in usage).
+- **Session efficiency**:
+  - **Cache reuse & startup tax**: combined prompt-cache hit percentage and fixed per-turn overhead (`Rules`, tools, and MCP).
+  - **Main chat & subagent aggregation**: separates main-chat calls from isolated subagent runs (collapsible list showing each subagent's model, context size, and call stats) without inflating the parent chat's context fullness.
+  - **Output split**: two-tone bar showing thinking tokens versus final response tokens (with hover tooltips and a CLI `Output split:` line).
+  - **Input timeline**: inline SVG chart across all model calls, highlighting cold/cache-miss spikes (amber dots), compaction drops (green dashed ticks), and the trim budget line when in scale.
+- **Largest steps**: collapsible ranked list of the top 6 heaviest items currently in context (using exact server-reported `chat_messages` token counts when available, with step-estimate fallback before generation or after compaction).
 - **Before the first reply, or right after a compaction**: per-step estimates, like the CLI ("Estimated usage (awaiting generation)" / "Estimated after compaction · updates next turn").
 - **Checkpoints**: the active checkpoint and how many older ones were summarized.
 - **Files**: knowledge and artifact files written by the agent, skill files it opened (with the tokens those steps cost), and the auto-loaded system folders, including the workspace's `.agents/` folders.
