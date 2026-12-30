@@ -44,7 +44,11 @@ Rather than installing manually, **it is recommended that you ask your Antigravi
    ```
 
 2. **Fully quit and restart Antigravity**, then open **Customizations → Installed** and verify **Context Usage** is enabled.
-3. Open a conversation and select **Context Usage** in the right-side panel.
+3. Open a conversation and select **Context Usage** in the right-side panel:
+
+<p align="center">
+  <img src="docs/img/open-context-panel.gif" alt="Opening the Context Usage side panel in Antigravity 2.0" width="480">
+</p>
 
 To update, run `git pull` inside that folder, then toggle the plugin off and on (or restart Antigravity).
 
